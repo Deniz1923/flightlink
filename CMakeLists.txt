@@ -170,6 +170,10 @@ if(FLIGHTLINK_BUILD_TESTS)
     target_link_libraries(test_core PRIVATE flightlink_core)
     add_test(NAME core.jitter COMMAND test_core)
 
+    add_executable(test_headers tests/test_headers.cpp)
+    target_link_libraries(test_headers PRIVATE flightlink_core)
+    add_test(NAME core.headers COMMAND test_headers)
+
     add_executable(test_ring_buffer tests/test_ring_buffer.cpp)
     target_link_libraries(test_ring_buffer PRIVATE flightlink_core)
     add_test(NAME core.ring_buffer COMMAND test_ring_buffer)
@@ -197,6 +201,7 @@ if(FLIGHTLINK_BUILD_TESTS)
     add_executable(test_blackbox tests/test_blackbox.cpp)
     target_link_libraries(test_blackbox PRIVATE flightlink_core)
     add_test(NAME recorder.blackbox COMMAND test_blackbox)
+    # test_blackbox also verifies one-byte CRC tail truncation via truncated_tail_bytes.
 
     add_executable(test_hil tests/test_hil.cpp)
     target_link_libraries(test_hil PRIVATE flightlink_core)

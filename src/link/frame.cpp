@@ -41,6 +41,14 @@ void FrameDecoder::reset() noexcept {
     rx_crc_lo_ = 0;
 }
 
+void FrameDecoder::reset_to_sync(std::byte current_byte) noexcept {
+    reset();
+    if (current_byte == kMagic0) {
+        buf_[0] = current_byte;
+        state_ = State::Sync1;
+    }
+}
+
 std::optional<Frame> FrameDecoder::push_byte(std::byte b) noexcept {
     switch (state_) {
         case State::Sync0:
@@ -70,7 +78,7 @@ std::optional<Frame> FrameDecoder::push_byte(std::byte b) noexcept {
                 expected_len_ = read_u16_le(std::span<const std::byte>(buf_.data(), kHeaderBytes), 6);
                 if (version != kProtocolVersion || expected_len_ > kMaxPayloadBytes) {
                     ++malformed_count_;
-                    reset();
+                    reset_to_sync(b);
                     return std::nullopt;
                 }
                 state_ = (expected_len_ == 0) ? State::Crc0 : State::Payload;
@@ -100,7 +108,7 @@ std::optional<Frame> FrameDecoder::push_byte(std::byte b) noexcept {
 
             if (rx_crc != computed_crc) {
                 ++bad_crc_count_;
-                reset();
+                reset_to_sync(b);
                 return std::nullopt;
             }
 

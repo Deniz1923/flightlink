@@ -52,16 +52,19 @@ assert.max_loop_p99_us=2500
 
 Valid state names: `IDLE`, `ARMED`, `MISSION`, `GPS_DEGRADED`, `LINK_LOSS_RTL`, `EMERGENCY_LAND`.
 
+Parser limits: `duration_s` in `(0, 3600]`, `tick_hz` in `[1, 10000]`, total ticks `duration_s * tick_hz <= 10,000,000`, fault times/durations in `[0, 3600]` s, wind magnitude `<= 1000` m/s.
+
 ## Deterministic execution semantics
 
 - The simulation uses logical timestamps `tick * dt` (no wall-clock sleeps), fixed-step sensor/EKF/FSM updates:
   - GCS heartbeat is refreshed every tick unless a link blackout window is active.
   - Startup commands are issued deterministically: `ARM` at `t >= 0.1 s`, `START_MISSION` at `t >= 0.2 s`.
   - GPS updates run at `5 Hz`, barometer updates at `20 Hz`, IMU propagation at `tick_hz`.
-  - Telemetry frames are encoded each tick, passed through `FaultInjector`, and decoded by a streaming `FrameDecoder`; decoded frame counts, dropped frames, bit flips, bad-CRC and malformed counts are reported.
+  - Telemetry frames are encoded each tick, passed through `FaultInjector`'s drop/bit-flip settings, and decoded by a streaming `FrameDecoder`; decoded frame counts, dropped frames, bit flips, bad-CRC and malformed counts are reported.
   - Wall-clock timing is measured only for the loop-latency assertion (`max_loop_p99_us`); all other metrics are deterministic for a given seed/config.
 - `flightlink-hil <scenario.cfg> [--blackbox <output.flbb>]` prints a summary table and exits `0` on PASS, `1` on FAIL, `2` on usage/parse error.
-- `--blackbox` writes the clean (pre-fault-injection) telemetry frames to a CRC-protected `.flbb` file (see `docs/blackbox.md`).
+- `--blackbox` writes the clean (pre-fault-injection) telemetry frames to a CRC-protected `.flbb` file (see `docs/blackbox.md`). If the output file cannot be opened, the `blackbox_output` assertion fails and the run exits `1`.
+- `FaultInjector` also supports duplicate/reorder/latency-jitter knobs as a library API; scenarios currently expose only drop and bit-flip rates.
 
 ## Report contents
 

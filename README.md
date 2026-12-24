@@ -96,7 +96,9 @@ Terminal 2 — UAV:
 # listens UDP 9000 for commands/heartbeats, telemetry -> 127.0.0.1:9001
 ```
 
-Add `--blackbox /tmp/uav.flbb` to record clean telemetry frames from the UAV loop through its dedicated SPSC recorder thread. Open `http://localhost:8081`, click **ARM** then **START MISSION**. The bridge sends a 5 Hz GCS heartbeat while at least one browser is connected; closing the page causes link-loss RTL after 1.5 s. Use the fault buttons to trigger GPS denial, wind gusts, downlink packet loss or bit flips.
+Add `--blackbox /tmp/uav.flbb` to record clean telemetry frames from the UAV loop through its dedicated SPSC recorder thread. Open `http://127.0.0.1:8081`, click **ARM** then **START MISSION**. The bridge sends a 5 Hz GCS heartbeat while at least one browser is connected; closing the page causes link-loss RTL after 1.5 s. Use the fault buttons to trigger GPS denial, wind gusts, downlink packet loss or bit flips.
+
+Security defaults: the HTTP/WS server and UDP sockets bind `127.0.0.1`, WebSocket upgrades are accepted only on `/ws`, and non-local browser `Origin` headers are rejected. For LAN demos pass `--http-host 0.0.0.0 --udp-bind-host 0.0.0.0 --allow-any-origin` to `flightlink-web`, `--bind-host 0.0.0.0` to `flightlink-uav`/`flightlink-gcs`, and the appropriate `--uav-host`/`--remote-host` addresses.
 
 ### Native GCS + UAV
 

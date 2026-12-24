@@ -22,7 +22,8 @@ public:
 
     bool open(std::uint16_t local_port = 0,
               std::string_view remote_host = {},
-              std::uint16_t remote_port = 0);
+              std::uint16_t remote_port = 0,
+              std::string_view bind_host = "127.0.0.1");
     void close();
 
     [[nodiscard]] bool is_open() const noexcept { return fd_ >= 0; }

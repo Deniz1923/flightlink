@@ -35,6 +35,11 @@ struct HilReport {
     std::uint64_t bad_crc_frames = 0;
     std::uint64_t malformed_frames = 0;
 
+    bool blackbox_requested = false;
+    bool blackbox_written = false;
+    std::string blackbox_path;
+    std::uint64_t blackbox_frames = 0;
+
     core::LatencySummary loop_latency{};
     std::vector<std::string> states_visited;
     std::vector<std::string> transition_log;

@@ -1,5 +1,6 @@
-#include <algorithm>
-#include <cmath>
+#pragma once
+
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 

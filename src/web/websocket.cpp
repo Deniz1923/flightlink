@@ -185,6 +185,10 @@ std::vector<WsMessage> WebSocketParser::feed(std::string_view bytes) {
         }
         const auto b0 = static_cast<std::uint8_t>(buffer_[0]);
         const auto b1 = static_cast<std::uint8_t>(buffer_[1]);
+        if ((b0 & 0x70U) != 0U) {
+            failed_ = true;
+            break;
+        }
         const bool fin = (b0 & 0x80U) != 0U;
         const auto opcode = static_cast<WsOpcode>(b0 & 0x0FU);
         const bool masked = (b1 & 0x80U) != 0U;
@@ -201,6 +205,10 @@ std::vector<WsMessage> WebSocketParser::feed(std::string_view bytes) {
             length = (static_cast<std::uint64_t>(static_cast<std::uint8_t>(buffer_[2])) << 8U) |
                      static_cast<std::uint64_t>(static_cast<std::uint8_t>(buffer_[3]));
             header_len += 2U;
+            if (length < 126U) {
+                failed_ = true;
+                break;
+            }
         } else if (length == 127U) {
             if (buffer_.size() < header_len + 8U) {
                 break;
@@ -210,7 +218,7 @@ std::vector<WsMessage> WebSocketParser::feed(std::string_view bytes) {
                 length = (length << 8U) |
                          static_cast<std::uint64_t>(static_cast<std::uint8_t>(buffer_[2U + i]));
             }
-            if ((length & (std::uint64_t{1} << 63U)) != 0U) {
+            if ((length & (std::uint64_t{1} << 63U)) != 0U || length <= 65535U) {
                 failed_ = true;
                 break;
             }
@@ -244,7 +252,8 @@ std::vector<WsMessage> WebSocketParser::feed(std::string_view bytes) {
 
         const bool is_control = (static_cast<std::uint8_t>(opcode) & 0x08U) != 0U;
         if (is_control) {
-            if (!fin || payload.size() > 125U) {
+            if (!fin || payload.size() > 125U ||
+                (opcode != WsOpcode::Close && opcode != WsOpcode::Ping && opcode != WsOpcode::Pong)) {
                 failed_ = true;
                 break;
             }

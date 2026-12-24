@@ -215,6 +215,77 @@ void test_fault_injector() {
     CHECK(a.reordered_packets() > 0);
     CHECK(a.flipped_bits() > 0);
     CHECK(a.dropped_packets() == b.dropped_packets());
+
+    // Runtime rate changes keep the PRNG/counters and clamp invalid rates.
+    FaultInjector dynamic({.seed = 5});
+    std::vector<std::byte> p(4, std::byte{0x00});
+    CHECK(dynamic.process(p));
+    dynamic.set_rates(1.0, 0.0);
+    CHECK(!dynamic.process(p));
+    CHECK(dynamic.dropped_packets() == 1);
+    dynamic.set_rates(0.0, 1.0);
+    CHECK(dynamic.process(p));
+    CHECK(p[0] == std::byte{0xFF});
+    CHECK(dynamic.flipped_bits() == 32);
+    dynamic.set_rates(-1.0, 2.0);
+    std::vector<std::byte> q(2, std::byte{0x00});
+    CHECK(dynamic.process(q));  // drop clamped to 0, bitflip clamped to 1
+    CHECK(q[0] == std::byte{0xFF} && q[1] == std::byte{0xFF});
+    CHECK(dynamic.flipped_bits() == 48);
+}
+
+void test_decoder_truncation_and_resync() {
+    Frame frame{};
+    frame.msg_id = MsgId::TelemetryNav;
+    frame.seq = 9;
+    frame.length = 5;
+    for (std::size_t i = 0; i < frame.length; ++i) {
+        frame.payload[i] = static_cast<std::byte>(i + 1U);
+    }
+    std::array<std::byte, kMaxFrameBytes> wire{};
+    const auto encoded = encode_frame(frame, wire);
+    CHECK(encoded.has_value());
+    const std::size_t total = *encoded;
+
+    // buffered_bytes() must match the exact number of bytes fed for every truncation point.
+    for (std::size_t cut = 1; cut < total; ++cut) {
+        FrameDecoder partial;
+        const std::size_t fed = total - cut;
+        partial.feed(std::span<const std::byte>(wire.data(), fed), [](const Frame&) {});
+        CHECK(partial.buffered_bytes() == fed);
+    }
+
+    // Malformed header whose last byte is 'F' must keep it as a potential magic byte.
+    std::array<std::byte, kHeaderBytes> bad_header{};
+    bad_header[0] = kMagic0;
+    bad_header[1] = kMagic1;
+    bad_header[2] = std::byte{0x02};  // invalid version
+    bad_header[3] = std::byte{0x01};
+    bad_header[4] = std::byte{0x00};
+    bad_header[5] = std::byte{0x00};
+    bad_header[6] = std::byte{0x00};
+    bad_header[7] = std::byte{0x46};  // 'F' at end of malformed header
+    std::vector<std::byte> stream(bad_header.begin(), bad_header.end());
+    stream.insert(stream.end(), wire.begin(), wire.begin() + static_cast<std::ptrdiff_t>(total));
+    FrameDecoder resync;
+    std::vector<Frame> out;
+    resync.feed(stream, [&](const Frame& f) { out.push_back(f); });
+    CHECK(resync.malformed_count() == 1);
+    CHECK(out.size() == 1);
+    CHECK(out[0].seq == 9);
+
+    // Bad CRC whose high byte is 'F' must also allow the next valid frame to resync.
+    std::vector<std::byte> corrupt(wire.begin(), wire.begin() + static_cast<std::ptrdiff_t>(total));
+    corrupt[total - 1] = std::byte{0x46};
+    corrupt[total - 2] ^= std::byte{0x01};
+    std::vector<std::byte> stream2 = corrupt;
+    stream2.insert(stream2.end(), wire.begin(), wire.begin() + static_cast<std::ptrdiff_t>(total));
+    FrameDecoder crc_resync;
+    std::vector<Frame> out2;
+    crc_resync.feed(stream2, [&](const Frame& f) { out2.push_back(f); });
+    CHECK(crc_resync.bad_crc_count() == 1);
+    CHECK(out2.size() == 1);
+    CHECK(out2[0].seq == 9);
 }
 
 }  // namespace
@@ -225,6 +296,7 @@ int main() {
     test_stream_decoder_fragmentation_and_corruption();
     test_message_codecs();
     test_fault_injector();
-    std::cout << "[PASS] link.protocol (CRC, framing, fragmentation, typed codecs, fault injection)\n";
+    test_decoder_truncation_and_resync();
+    std::cout << "[PASS] link.protocol (CRC, framing, fragmentation, typed codecs, fault injection, resync)\n";
     return 0;
 }

@@ -18,7 +18,10 @@ class WebSocketServer {
 public:
     using MessageCallback = std::function<void(int client_id, std::string_view message)>;
 
-    explicit WebSocketServer(std::uint16_t port, std::string web_root = "web");
+    explicit WebSocketServer(std::uint16_t port,
+                             std::string web_root = "web",
+                             std::string bind_host = "127.0.0.1",
+                             bool allow_any_origin = false);
     ~WebSocketServer();
 
     WebSocketServer(const WebSocketServer&) = delete;
@@ -50,6 +53,7 @@ private:
     void read_client(Client& client);
     void process_client_input(Client& client);
     void flush_client_output(Client& client);
+    [[nodiscard]] bool append_output(Client& client, std::string_view data);
     void queue_http_response(Client& client, std::string_view status, std::string_view content_type,
                              std::string_view body, bool close_connection);
     void close_client_fd(Client& client);
@@ -58,7 +62,9 @@ private:
     std::uint16_t request_port_ = 0;
     std::uint16_t local_port_ = 0;
     int listen_fd_ = -1;
+    std::string bind_host_;
     std::string web_root_;
+    bool allow_any_origin_ = false;
     std::vector<Client> clients_;
     MessageCallback on_message_;
     int next_client_id_ = 1;

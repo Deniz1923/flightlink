@@ -34,6 +34,7 @@ struct Options {
     std::uint16_t listen_port = 9001;
     std::uint16_t uav_port = 9000;
     std::string uav_host = "127.0.0.1";
+    std::string bind_host = "127.0.0.1";
     int width = 1360;
     int height = 860;
 };
@@ -41,6 +42,7 @@ struct Options {
 void print_usage(std::ostream& out) {
     out << "Usage: flightlink-gcs [options]\n"
         << "  --listen-port <port>   UDP port to receive telemetry (default 9001)\n"
+        << "  --bind-host <host>     Local telemetry bind address (default 127.0.0.1)\n"
         << "  --uav-host <host>      UAV command destination host (default 127.0.0.1)\n"
         << "  --uav-port <port>      UAV command destination port (default 9000)\n"
         << "  --width <px> --height <px>\n";
@@ -91,6 +93,12 @@ bool parse_options(int argc, char** argv, Options& options) {
                 return false;
             }
             options.uav_host = std::string(value);
+        } else if (arg == "--bind-host") {
+            if (!need(value)) {
+                std::cerr << "Missing --bind-host value\n";
+                return false;
+            }
+            options.bind_host = std::string(value);
         } else if (arg == "--width") {
             if (!need(value) || !parse_u64(value, parsed) || parsed < 640 || parsed > 7680) {
                 std::cerr << "Invalid --width\n";
@@ -201,9 +209,10 @@ int main(int argc, char** argv) {
     }
 
     link::UdpTransport udp;
-    if (!udp.open(options.listen_port, options.uav_host, options.uav_port)) {
-        std::cerr << "[flightlink-gcs] failed to open UDP listen=" << options.listen_port << " remote="
-                  << options.uav_host << ":" << options.uav_port << "\n";
+    if (!udp.open(options.listen_port, options.uav_host, options.uav_port, options.bind_host)) {
+        std::cerr << "[flightlink-gcs] failed to open UDP bind=" << options.bind_host
+                  << ":" << options.listen_port << " remote=" << options.uav_host << ":"
+                  << options.uav_port << "\n";
         return 1;
     }
 
@@ -262,20 +271,24 @@ int main(int argc, char** argv) {
         fence_y[i] = 250.0 * std::sin(angle);
     }
 
-    const auto send_frame = [&](const link::Frame& frame) {
+    const auto send_frame = [&](const link::Frame& frame) -> bool {
         const auto encoded = link::encode_frame(frame, encoded_wire);
         if (!encoded.has_value() || !udp.send(std::span<const std::byte>(encoded_wire.data(), *encoded))) {
             ++state.dropped_commands;
             state.last_send_status = "send failed";
+            return false;
         }
+        return true;
     };
     const auto send_command = [&](link::CommandId cmd, float p0 = 0.0F, float p1 = 0.0F) {
-        send_frame(link::encode_command({cmd, p0, p1}, seq++));
-        state.last_send_status = std::string(link::to_string(cmd)) + " sent";
+        if (send_frame(link::encode_command({cmd, p0, p1}, seq++))) {
+            state.last_send_status = std::string(link::to_string(cmd)) + " sent";
+        }
     };
     const auto send_fault = [&](link::FaultType type, float magnitude, std::uint32_t duration_ms) {
-        send_frame(link::encode_fault_inject({type, magnitude, duration_ms}, seq++));
-        state.last_send_status = std::string(link::to_string(type)) + " injected";
+        if (send_frame(link::encode_fault_inject({type, magnitude, duration_ms}, seq++))) {
+            state.last_send_status = std::string(link::to_string(type)) + " injected";
+        }
     };
 
     while (glfwWindowShouldClose(window) == GLFW_FALSE) {

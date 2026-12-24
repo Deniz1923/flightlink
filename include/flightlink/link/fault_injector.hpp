@@ -38,6 +38,9 @@ public:
     /// Byte-buffer overload without heap ownership requirements.
     bool process(std::span<std::byte> packet);
 
+    /// Update drop/bit-flip rates without resetting the PRNG stream or counters.
+    void set_rates(double drop_rate, double bitflip_rate) noexcept;
+
     /// Detailed injection result used by the HIL runner and tests.
     /// Mutates `packet` in place on bit-flips; caller decides how to apply delay/duplicate/reorder.
     InjectionOutcome inject(std::span<std::byte> packet);

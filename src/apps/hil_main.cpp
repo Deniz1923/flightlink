@@ -48,7 +48,11 @@ int main(int argc, char** argv) {
     const auto report = flightlink::hil::run_scenario(*parsed.scenario, blackbox_path);
     std::cout << flightlink::hil::format_hil_report(report);
     if (!blackbox_path.empty()) {
-        std::cout << "Blackbox written to: " << blackbox_path.string() << "\n";
+        if (report.blackbox_written) {
+            std::cout << "Blackbox written to: " << blackbox_path.string() << "\n";
+        } else {
+            std::cerr << "Blackbox write failed: " << blackbox_path.string() << "\n";
+        }
     }
     return report.passed ? 0 : 1;
 }

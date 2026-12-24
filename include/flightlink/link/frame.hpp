@@ -61,16 +61,21 @@ public:
     [[nodiscard]] std::uint64_t bad_crc_count() const noexcept { return bad_crc_count_; }
     [[nodiscard]] std::uint64_t malformed_count() const noexcept { return malformed_count_; }
     [[nodiscard]] std::size_t buffered_bytes() const noexcept {
-        if (state_ == State::Sync0) {
-            return 0;
+        switch (state_) {
+            case State::Sync0:
+                return 0;
+            case State::Sync1:
+                return 1;
+            case State::Crc1:
+                return pos_ + 1;
+            default:
+                return pos_;
         }
-        if (state_ == State::Sync1) {
-            return 1;
-        }
-        return pos_;
     }
 
 private:
+    void reset_to_sync(std::byte current_byte) noexcept;
+
     enum class State : std::uint8_t {
         Sync0,
         Sync1,

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <poll.h>
 #include <random>
@@ -20,6 +21,7 @@
 #include "flightlink/core/jitter_stats.hpp"
 #include "flightlink/core/ring_buffer.hpp"
 #include "flightlink/fcs/failsafe_fsm.hpp"
+#include "flightlink/link/fault_injector.hpp"
 #include "flightlink/link/frame.hpp"
 #include "flightlink/link/messages.hpp"
 #include "flightlink/link/udp_transport.hpp"
@@ -40,6 +42,7 @@ struct Options {
     std::uint16_t listen_port = 9000;
     std::uint16_t remote_port = 9001;
     std::string remote_host = "127.0.0.1";
+    std::string bind_host = "127.0.0.1";
     int rate_hz = 100;
     double duration_s = 0.0;
     std::uint64_t seed = 42;
@@ -51,6 +54,7 @@ struct Options {
 void print_usage(std::ostream& out) {
     out << "Usage: flightlink-uav [options]\n"
         << "  --listen-port <port>   UDP port for GCS commands/heartbeats (default 9000)\n"
+        << "  --bind-host <host>     Local UDP bind address (default 127.0.0.1; 0.0.0.0 for LAN)\n"
         << "  --remote-host <host>   Telemetry destination host (default 127.0.0.1)\n"
         << "  --remote-port <port>   Telemetry destination port (default 9001)\n"
         << "  --rate <hz>            Fixed control loop rate (default 100)\n"
@@ -78,7 +82,7 @@ bool parse_double(std::string_view text, double& out) {
     const char* begin = text.data();
     const char* end = begin + text.size();
     const auto [ptr, ec] = std::from_chars(begin, end, value);
-    if (ec != std::errc{} || ptr != end) {
+    if (ec != std::errc{} || ptr != end || !std::isfinite(value)) {
         return false;
     }
     out = value;
@@ -124,6 +128,9 @@ bool parse_options(int argc, char** argv, Options& options) {
         } else if (arg == "--remote-host") {
             if (!need_value(value)) return false;
             options.remote_host = std::string(value);
+        } else if (arg == "--bind-host") {
+            if (!need_value(value)) return false;
+            options.bind_host = std::string(value);
         } else if (arg == "--rate") {
             if (!need_value(value)) return false;
             std::uint64_t parsed = 0;
@@ -157,6 +164,21 @@ bool parse_options(int argc, char** argv, Options& options) {
 
 using FrameRing = flightlink::core::RingBuffer<flightlink::link::Frame, 256>;
 
+struct OutboundPacket {
+    std::array<std::byte, flightlink::link::kMaxFrameBytes> bytes{};
+    std::size_t size = 0;
+};
+using PacketRing = flightlink::core::RingBuffer<OutboundPacket, 256>;
+
+bool encode_packet(const flightlink::link::Frame& frame, OutboundPacket& packet) noexcept {
+    const auto encoded = flightlink::link::encode_frame(frame, packet.bytes);
+    if (!encoded.has_value()) {
+        return false;
+    }
+    packet.size = *encoded;
+    return true;
+}
+
 struct IoStats {
     std::uint64_t tx_frames_sent = 0;
     std::uint64_t tx_frames_dropped = 0;
@@ -169,19 +191,16 @@ struct IoStats {
 void io_loop(
     std::stop_token stop_token,
     flightlink::link::UdpTransport& udp,
-    FrameRing& tx_ring,
+    PacketRing& tx_ring,
     FrameRing& rx_ring,
     IoStats& stats) {
     using namespace flightlink;
     link::FrameDecoder decoder;
-    std::array<std::byte, link::kMaxFrameBytes> encoded_wire{};
     std::array<std::byte, 4096> receive_buffer{};
 
     while (!stop_token.stop_requested()) {
-        while (auto frame = tx_ring.pop()) {
-            const auto encoded = link::encode_frame(*frame, encoded_wire);
-            if (encoded.has_value() &&
-                udp.send(std::span<const std::byte>(encoded_wire.data(), *encoded))) {
+        while (auto packet = tx_ring.pop()) {
+            if (packet->size != 0 && udp.send(std::span<const std::byte>(packet->bytes.data(), packet->size))) {
                 ++stats.tx_frames_sent;
             } else {
                 ++stats.tx_frames_dropped;
@@ -213,11 +232,9 @@ void io_loop(
         }
     }
 
-    // Best-effort drain of queued outbound frames on shutdown.
-    while (auto frame = tx_ring.pop()) {
-        const auto encoded = link::encode_frame(*frame, encoded_wire);
-        if (encoded.has_value() &&
-            udp.send(std::span<const std::byte>(encoded_wire.data(), *encoded))) {
+    // Best-effort drain of queued outbound wire packets on shutdown.
+    while (auto packet = tx_ring.pop()) {
+        if (packet->size != 0 && udp.send(std::span<const std::byte>(packet->bytes.data(), packet->size))) {
             ++stats.tx_frames_sent;
         } else {
             ++stats.tx_frames_dropped;
@@ -228,50 +245,45 @@ void io_loop(
 }
 
 struct DownlinkFaultState {
-    double drop_rate = 0.0;
-    double bitflip_rate = 0.0;
+    flightlink::link::FaultInjector injector;
     flightlink::TimestampNs until_ns = 0;
-    std::mt19937_64 rng{42};
-    std::uniform_real_distribution<double> unit{0.0, 1.0};
-    std::uint64_t dropped = 0;
-    std::uint64_t flipped_bits = 0;
 
-    void set(double drop, double bitflip, flightlink::TimestampNs now_ns, double duration_s) {
-        drop_rate = drop < 0.0 ? 0.0 : (drop > 1.0 ? 1.0 : drop);
-        bitflip_rate = bitflip < 0.0 ? 0.0 : (bitflip > 1.0 ? 1.0 : bitflip);
-        until_ns = now_ns + static_cast<flightlink::TimestampNs>(duration_s * 1.0e9);
+    explicit DownlinkFaultState(std::uint64_t seed)
+        : injector(make_config(seed)) {}
+
+    static flightlink::link::FaultConfig make_config(std::uint64_t seed) {
+        flightlink::link::FaultConfig config{};
+        config.seed = seed;
+        return config;
+    }
+
+    void set(double drop_rate, double bitflip_rate, flightlink::TimestampNs now_ns, double duration_s) {
+        injector.set_rates(drop_rate, bitflip_rate);
+        if (!std::isfinite(duration_s) || !(duration_s > 0.0)) {
+            injector.set_rates(0.0, 0.0);
+            until_ns = 0;
+            return;
+        }
+        const double clamped = std::min(duration_s, 1.0e6);
+        const auto ns = static_cast<flightlink::TimestampNs>(std::llround(clamped * 1.0e9));
+        const auto max = std::numeric_limits<flightlink::TimestampNs>::max();
+        const auto end = (ns > max - now_ns) ? max : now_ns + ns;
+        until_ns = std::max(until_ns, end);
     }
 
     void expire(flightlink::TimestampNs now_ns) noexcept {
         if (now_ns >= until_ns) {
-            drop_rate = 0.0;
-            bitflip_rate = 0.0;
+            injector.set_rates(0.0, 0.0);
         }
-    }
-
-    bool apply(flightlink::link::Frame& frame) {
-        if (drop_rate > 0.0 && unit(rng) < drop_rate) {
-            ++dropped;
-            return false;
-        }
-        if (bitflip_rate > 0.0) {
-            for (std::size_t i = 0; i < frame.length; ++i) {
-                auto value = std::to_integer<std::uint8_t>(frame.payload[i]);
-                for (unsigned bit = 0; bit < 8U; ++bit) {
-                    if (unit(rng) < bitflip_rate) {
-                        value ^= static_cast<std::uint8_t>(1U << bit);
-                        ++flipped_bits;
-                    }
-                }
-                frame.payload[i] = static_cast<std::byte>(value);
-            }
-        }
-        return true;
     }
 };
 
-bool enqueue_frame(FrameRing& ring, const flightlink::link::Frame& frame, std::uint64_t& dropped) {
-    if (!ring.push(frame)) {
+bool enqueue_encoded_frame(
+    PacketRing& ring,
+    const flightlink::link::Frame& frame,
+    std::uint64_t& dropped) {
+    OutboundPacket packet;
+    if (!encode_packet(frame, packet) || !ring.push(packet)) {
         ++dropped;
         return false;
     }
@@ -283,7 +295,7 @@ void handle_incoming_frame(
     flightlink::TimestampNs now_ns,
     flightlink::sim::FlightSimulator& simulator,
     DownlinkFaultState& downlink_fault,
-    FrameRing& tx_ring,
+    PacketRing& tx_ring,
     std::uint16_t& tx_seq,
     std::uint64_t& tx_dropped) {
     using namespace flightlink;
@@ -317,7 +329,7 @@ void handle_incoming_frame(
         }
         const auto ack_frame = link::encode_ack(
             link::AckMessage{frame.seq, static_cast<std::uint8_t>(ack)}, tx_seq++);
-        (void)enqueue_frame(tx_ring, ack_frame, tx_dropped);
+        (void)enqueue_encoded_frame(tx_ring, ack_frame, tx_dropped);
         return;
     }
 
@@ -344,7 +356,7 @@ void handle_incoming_frame(
         }
         const auto ack_frame = link::encode_ack(
             link::AckMessage{frame.seq, static_cast<std::uint8_t>(ack)}, tx_seq++);
-        (void)enqueue_frame(tx_ring, ack_frame, tx_dropped);
+        (void)enqueue_encoded_frame(tx_ring, ack_frame, tx_dropped);
     }
 }
 
@@ -367,7 +379,7 @@ int main(int argc, char** argv) {
     sim::FlightSimulator simulator(sim_config);
 
     link::UdpTransport udp;
-    FrameRing tx_ring;
+    PacketRing tx_ring;
     FrameRing rx_ring;
     FrameRing recorder_ring;
     IoStats io_stats{};
@@ -411,9 +423,10 @@ int main(int argc, char** argv) {
     }
 
     if (!options.no_net) {
-        if (!udp.open(options.listen_port, options.remote_host, options.remote_port)) {
-            std::cerr << "[flightlink-uav] failed to open UDP endpoint (listen=" << options.listen_port
-                      << ", remote=" << options.remote_host << ":" << options.remote_port << ")\n";
+        if (!udp.open(options.listen_port, options.remote_host, options.remote_port, options.bind_host)) {
+            std::cerr << "[flightlink-uav] failed to open UDP endpoint (bind=" << options.bind_host
+                      << ":" << options.listen_port << ", remote=" << options.remote_host << ":"
+                      << options.remote_port << ")\n";
             return 1;
         }
         io_thread = std::make_unique<std::jthread>([&](std::stop_token stop_token) {
@@ -437,13 +450,28 @@ int main(int argc, char** argv) {
                        ? static_cast<std::size_t>(options.duration_s * static_cast<double>(options.rate_hz)) + 1U
                        : 4096U);
 
-    DownlinkFaultState downlink_fault;
-    downlink_fault.rng.seed(options.seed ^ std::uint64_t{0x9E3779B97F4A7C15ULL});
-
+    DownlinkFaultState downlink_fault(options.seed ^ std::uint64_t{0x9E3779B97F4A7C15ULL});
     std::uint16_t tx_seq = 0;
     std::uint64_t telemetry_frames_pushed = 0;
     std::uint64_t tx_ring_dropped = 0;
     std::uint64_t recorder_ring_dropped = 0;
+    const auto transmit_frame = [&](const link::Frame& frame) {
+        OutboundPacket packet;
+        if (!encode_packet(frame, packet)) {
+            ++tx_ring_dropped;
+            return;
+        }
+        const auto outcome = downlink_fault.injector.inject(
+            std::span<std::byte>(packet.bytes.data(), packet.size));
+        if (!outcome.delivered) {
+            return;
+        }
+        if (tx_ring.push(packet)) {
+            ++telemetry_frames_pushed;
+        } else {
+            ++tx_ring_dropped;
+        }
+    };
     std::uint64_t overrun_ticks = 0;
     std::uint64_t ticks = 0;
     bool auto_armed = false;
@@ -510,11 +538,7 @@ int main(int argc, char** argv) {
                 }
             }
             if (!options.no_net) {
-                if (downlink_fault.apply(nav_frame)) {
-                    if (enqueue_frame(tx_ring, nav_frame, tx_ring_dropped)) {
-                        ++telemetry_frames_pushed;
-                    }
-                }
+                transmit_frame(nav_frame);
             }
 
             // Raw sensors at 20 Hz.
@@ -533,8 +557,8 @@ int main(int argc, char** argv) {
                         ++recorder_ring_dropped;
                     }
                 }
-                if (!options.no_net && downlink_fault.apply(raw_frame)) {
-                    (void)enqueue_frame(tx_ring, raw_frame, tx_ring_dropped);
+                if (!options.no_net) {
+                    transmit_frame(raw_frame);
                 }
             }
 
@@ -551,7 +575,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (!options.no_net) {
-                    (void)enqueue_frame(tx_ring, hb_frame, tx_ring_dropped);
+                    transmit_frame(hb_frame);
                 }
             }
         }
@@ -598,8 +622,8 @@ int main(int argc, char** argv) {
             "[flightlink-uav] link | sent_frames=%llu dropped_by_fault=%llu flipped_bits=%llu "
             "tx_dropped=%llu rx_dropped=%llu bad_crc=%llu malformed=%llu\n",
             static_cast<unsigned long long>(telemetry_frames_pushed),
-            static_cast<unsigned long long>(downlink_fault.dropped),
-            static_cast<unsigned long long>(downlink_fault.flipped_bits),
+            static_cast<unsigned long long>(downlink_fault.injector.dropped_packets()),
+            static_cast<unsigned long long>(downlink_fault.injector.flipped_bits()),
             static_cast<unsigned long long>(tx_ring_dropped),
             static_cast<unsigned long long>(io_stats.rx_frames_dropped),
             static_cast<unsigned long long>(io_stats.bad_crc_frames),

@@ -24,7 +24,7 @@ Each telemetry/command frame is stored verbatim using the standard `encode_frame
 - `valid_header`: magic, version and header CRC all verified.
 - `frames`: every valid frame decoded before EOF; invalid-CRC frames are rejected and the decoder resynchronizes on the next `"FL"` magic.
 - `bad_crc_frames` / `malformed_frames`: decoder counters for the whole file.
-- `truncated_tail_bytes`: bytes of an incomplete frame left buffered at EOF (power-loss tolerance); earlier frames remain available.
+- `truncated_tail_bytes`: bytes of an incomplete frame left buffered at EOF, including a consumed first CRC byte (power-loss tolerance); earlier frames remain available.
 
 `BlackboxRecorder::replay(path)` returns `read(path).frames`.
 

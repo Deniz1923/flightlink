@@ -24,6 +24,11 @@ bool FaultInjector::process(std::span<std::byte> packet) {
     return inject(packet).delivered;
 }
 
+void FaultInjector::set_rates(double drop_rate, double bitflip_rate) noexcept {
+    config_.drop_rate = clamp_unit(drop_rate);
+    config_.bitflip_rate = clamp_unit(bitflip_rate);
+}
+
 InjectionOutcome FaultInjector::inject(std::span<std::byte> packet) {
     InjectionOutcome outcome{};
 

@@ -70,6 +70,12 @@ void test_parse_errors() {
     CHECK(!parse_scenario_text("assert.must_enter_state = NOT_A_STATE\n").ok());
     CHECK(!parse_scenario_text("this line has no equals\n").ok());
     CHECK(!parse_scenario_text("seed = 12abc\n").ok());
+    CHECK(!parse_scenario_text("duration_s = nan\n").ok());
+    CHECK(!parse_scenario_text("duration_s = 3601\n").ok());
+    CHECK(!parse_scenario_text("duration_s = 3600\ntick_hz = 10000\n").ok());
+    CHECK(!parse_scenario_text("tick_hz = 10001\n").ok());
+    CHECK(!parse_scenario_text("fault.wind_gust.mps = 1001\n").ok());
+    CHECK(!parse_scenario_text("assert.max_loop_p99_us = 1e12\n").ok());
 
     const auto defaults = parse_scenario_text("");
     CHECK(defaults.ok());
@@ -158,11 +164,30 @@ assert.max_loop_p99_us=1000000
     std::filesystem::remove(blackbox_path, ec);
     const auto recorded = run_scenario(*parsed.scenario, blackbox_path);
     CHECK(recorded.passed);
+    CHECK(recorded.blackbox_requested);
+    CHECK(recorded.blackbox_written);
+    CHECK(recorded.blackbox_frames == recorded.ticks);
     const auto replayed = flightlink::recorder::BlackboxRecorder::read(blackbox_path);
     CHECK(replayed.valid_header);
     CHECK(replayed.frames.size() == recorded.ticks);
     CHECK(replayed.bad_crc_frames == 0);
     std::filesystem::remove(blackbox_path, ec);
+
+    // An unwritable blackbox path must fail the run instead of silently passing.
+    const auto bad_dir = std::filesystem::temp_directory_path() /
+                         ("flightlink_missing_dir_" + std::to_string(static_cast<long>(::getpid())));
+    const auto failed_blackbox = run_scenario(*parsed.scenario, bad_dir / "out.flbb");
+    CHECK(!failed_blackbox.passed);
+    CHECK(failed_blackbox.blackbox_requested);
+    CHECK(!failed_blackbox.blackbox_written);
+    bool saw_blackbox_failure = false;
+    for (const auto& assertion : failed_blackbox.assertions) {
+        if (assertion.name == "blackbox_output" && !assertion.passed) {
+            saw_blackbox_failure = true;
+        }
+    }
+    CHECK(saw_blackbox_failure);
+    CHECK(format_hil_report(failed_blackbox).find("Blackbox: FAILED") != std::string::npos);
 }
 
 }  // namespace

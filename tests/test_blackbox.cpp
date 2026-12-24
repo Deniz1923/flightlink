@@ -116,15 +116,30 @@ void test_truncated_tail_and_corruption() {
     CHECK(truncated.frames[1].seq == 11);
     CHECK(truncated.truncated_tail_bytes > 0);
 
+    // Truncate exactly the last CRC byte: buffered bytes must include the first CRC byte.
+    BlackboxRecorder rebuild_full;
+    CHECK(rebuild_full.open_write(path, 0));
+    CHECK(rebuild_full.append(hb));
+    CHECK(rebuild_full.append(nav));
+    CHECK(rebuild_full.append(cmd));
+    rebuild_full.close();
+    auto one_crc_short = read_file(path);
+    one_crc_short.resize(one_crc_short.size() - 1);
+    write_file(path, one_crc_short);
+    auto crc_tail = BlackboxRecorder::read(path);
+    CHECK(crc_tail.valid_header);
+    CHECK(crc_tail.frames.size() == 2);
+    CHECK(crc_tail.truncated_tail_bytes ==
+          static_cast<std::uint64_t>(kHeaderBytes + cmd.length + 1U));
+
     // Corrupt one payload bit of the nav frame, then restore full file with corruption.
-    auto corrupted = read_file(path);  // currently truncated; rebuild from scratch below
     BlackboxRecorder rebuild;
     CHECK(rebuild.open_write(path, 0));
     CHECK(rebuild.append(hb));
     CHECK(rebuild.append(nav));
     CHECK(rebuild.append(cmd));
     rebuild.close();
-    corrupted = read_file(path);
+    auto corrupted = read_file(path);
     const std::size_t nav_payload_offset = 18 + (kHeaderBytes + hb.length + kTrailerBytes) + kHeaderBytes;
     corrupted[nav_payload_offset] ^= std::byte{0x01};
     write_file(path, corrupted);

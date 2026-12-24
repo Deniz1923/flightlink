@@ -124,6 +124,31 @@ void test_frame_codec_and_parser() {
     auto server_msgs = server_parser.feed(encoded);
     CHECK(server_msgs.size() == 1 && server_msgs[0].payload == "hello");
     CHECK(!server_parser.failed());
+
+    // Reserved RSV bits must be rejected.
+    std::string reserved = masked_client_frame(WsOpcode::Text, "x");
+    reserved[0] = static_cast<char>(static_cast<std::uint8_t>(reserved[0]) | 0x40U);
+    WebSocketParser reserved_parser;
+    (void)reserved_parser.feed(reserved);
+    CHECK(reserved_parser.failed());
+
+    // Non-minimal 16-bit length encoding (126 with actual length < 126) must fail.
+    std::string nonminimal;
+    nonminimal.push_back(static_cast<char>(0x81U));
+    nonminimal.push_back(static_cast<char>(0x80U | 126U));
+    nonminimal.push_back(static_cast<char>(0x00U));
+    nonminimal.push_back(static_cast<char>(0x01U));
+    nonminimal.append(4, '\x00');
+    nonminimal.push_back('x');
+    WebSocketParser nonminimal_parser;
+    (void)nonminimal_parser.feed(nonminimal);
+    CHECK(nonminimal_parser.failed());
+
+    // Unknown control opcode (0xB) must be rejected.
+    std::string bad_control = masked_client_frame(static_cast<WsOpcode>(0xB), "");
+    WebSocketParser control_parser;
+    (void)control_parser.feed(bad_control);
+    CHECK(control_parser.failed());
 }
 
 int connect_local(std::uint16_t port) {
@@ -211,6 +236,34 @@ void test_server_http_and_websocket() {
     CHECK(page.find("Tactical Web GCS") != std::string::npos);
     ::close(http_fd);
 
+    // Cross-origin browser pages must not be able to drive the UAV WebSocket.
+    const int evil_fd = connect_local(server.port());
+    send_all(evil_fd,
+             "GET /ws HTTP/1.1\r\n"
+             "Host: localhost\r\n"
+             "Origin: http://evil.example\r\n"
+             "Upgrade: websocket\r\n"
+             "Connection: Upgrade\r\n"
+             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+             "Sec-WebSocket-Version: 13\r\n\r\n");
+    const std::string evil_response = read_until_closed(server, evil_fd);
+    CHECK(evil_response.find("HTTP/1.1 403 Forbidden") != std::string::npos);
+    ::close(evil_fd);
+
+    // Upgrade requests on paths other than /ws are rejected.
+    const int bad_path_fd = connect_local(server.port());
+    send_all(bad_path_fd,
+             "GET /other HTTP/1.1\r\n"
+             "Host: localhost\r\n"
+             "Origin: http://localhost\r\n"
+             "Upgrade: websocket\r\n"
+             "Connection: Upgrade\r\n"
+             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+             "Sec-WebSocket-Version: 13\r\n\r\n");
+    const std::string bad_path_response = read_until_closed(server, bad_path_fd);
+    CHECK(bad_path_response.find("HTTP/1.1 400 Bad Request") != std::string::npos);
+    ::close(bad_path_fd);
+
     // WebSocket upgrade + client message callback + broadcast.
     std::string callback_payload;
     int callback_count = 0;
@@ -223,6 +276,7 @@ void test_server_http_and_websocket() {
     send_all(ws_fd,
              "GET /ws HTTP/1.1\r\n"
              "Host: localhost\r\n"
+             "Origin: http://localhost\r\n"
              "Upgrade: websocket\r\n"
              "Connection: Upgrade\r\n"
              "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"

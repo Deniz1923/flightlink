@@ -38,6 +38,14 @@ HilReport run_scenario(const Scenario& scenario, const std::filesystem::path& bl
     report.seed = scenario.seed;
     report.duration_s = scenario.duration_s;
 
+    if (!std::isfinite(scenario.duration_s) || scenario.duration_s <= 0.0 || scenario.tick_hz <= 0 ||
+        scenario.duration_s * static_cast<double>(scenario.tick_hz) > 10'000'000.0) {
+        report.assertions.push_back(
+            HilAssertionResult{"valid_scenario", false, "duration_s/tick_hz outside supported bounds"});
+        report.passed = false;
+        return report;
+    }
+
     sim::FlightSimulatorConfig sim_config{};
     sim_config.seed = scenario.seed;
     sim_config.geofence_radius_m = scenario.geofence_radius_m;
@@ -51,8 +59,11 @@ HilReport run_scenario(const Scenario& scenario, const std::filesystem::path& bl
 
     recorder::BlackboxRecorder recorder;
     const bool record_blackbox = !blackbox_path.empty();
+    bool blackbox_opened = false;
     if (record_blackbox) {
-        (void)recorder.open_write(blackbox_path, 0);
+        report.blackbox_requested = true;
+        report.blackbox_path = blackbox_path.string();
+        blackbox_opened = recorder.open_write(blackbox_path, 0);
     }
 
     const double dt_s = 1.0 / static_cast<double>(scenario.tick_hz);
@@ -132,7 +143,7 @@ HilReport run_scenario(const Scenario& scenario, const std::filesystem::path& bl
         const link::Frame telemetry_frame = link::encode_nav_telemetry(simulator.nav_telemetry(), sequence);
         ++sequence;
 
-        if (record_blackbox && recorder.is_open()) {
+        if (record_blackbox && blackbox_opened && recorder.is_open()) {
             (void)recorder.append(telemetry_frame);
         }
 
@@ -184,7 +195,11 @@ HilReport run_scenario(const Scenario& scenario, const std::filesystem::path& bl
     }
 
     if (record_blackbox) {
-        recorder.close();
+        if (blackbox_opened) {
+            recorder.close();
+            report.blackbox_written = true;
+            report.blackbox_frames = recorder.frames_written();
+        }
     }
 
     report.gps_on_samples = gps_on_samples;
@@ -206,6 +221,13 @@ HilReport run_scenario(const Scenario& scenario, const std::filesystem::path& bl
 
     add_assertion("simulation_finite", finite_ok,
                   finite_ok ? "all simulated states finite" : "non-finite state detected");
+    if (report.blackbox_requested) {
+        add_assertion("blackbox_output", report.blackbox_written,
+                      report.blackbox_written
+                          ? "wrote " + std::to_string(report.blackbox_frames) + " frames to " +
+                                report.blackbox_path
+                          : "failed to open " + report.blackbox_path);
+    }
 
     if (scenario.assertions.max_ekf_rmse_gps_on_m.has_value()) {
         const double limit = *scenario.assertions.max_ekf_rmse_gps_on_m;
@@ -259,6 +281,10 @@ std::string format_hil_report(const HilReport& report) {
     oss << "Link: sent=" << report.frames_sent << " dropped=" << report.packets_dropped
         << " bit_flips=" << report.bits_flipped << " decoded=" << report.frames_decoded
         << " bad_crc=" << report.bad_crc_frames << " malformed=" << report.malformed_frames << "\n";
+    if (report.blackbox_requested) {
+        oss << "Blackbox: " << (report.blackbox_written ? "written " : "FAILED ") << report.blackbox_path
+            << " (" << report.blackbox_frames << " frames)\n";
+    }
     oss << "Loop latency: p50=" << report.loop_latency.p50_us << " us, p95=" << report.loop_latency.p95_us
         << " us, p99=" << report.loop_latency.p99_us << " us, max=" << report.loop_latency.max_us << " us\n";
     oss << "FSM states visited:";

@@ -41,7 +41,8 @@ UdpTransport::~UdpTransport() {
 bool UdpTransport::open(
     std::uint16_t local_port,
     std::string_view remote_host,
-    std::uint16_t remote_port) {
+    std::uint16_t remote_port,
+    std::string_view bind_host) {
     close();
     has_remote_ = false;
     local_port_ = 0;
@@ -59,10 +60,22 @@ bool UdpTransport::open(
     int reuse = 1;
     (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
 
+    addrinfo bind_hints{};
+    bind_hints.ai_family = AF_INET;
+    bind_hints.ai_socktype = SOCK_DGRAM;
+    bind_hints.ai_flags = AI_PASSIVE;
+    addrinfo* bind_result = nullptr;
+    const std::string bind_host_str = bind_host.empty() ? std::string("0.0.0.0") : std::string(bind_host);
+    const std::string bind_port = std::to_string(local_port);
+    if (::getaddrinfo(bind_host_str.c_str(), bind_port.c_str(), &bind_hints, &bind_result) != 0 ||
+        bind_result == nullptr) {
+        ::close(fd);
+        return false;
+    }
     sockaddr_in local{};
-    local.sin_family = AF_INET;
-    local.sin_addr.s_addr = htonl(INADDR_ANY);
-    local.sin_port = htons(local_port);
+    std::memcpy(&local, bind_result->ai_addr, sizeof(local));
+    ::freeaddrinfo(bind_result);
+
     if (::bind(fd, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0) {
         ::close(fd);
         return false;

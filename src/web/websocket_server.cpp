@@ -6,12 +6,14 @@
 
 #include <algorithm>
 #include <array>
+#include <arpa/inet.h>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sstream>
@@ -26,6 +28,41 @@ namespace {
 
 constexpr std::size_t kMaxPendingOutputBytes = 512 * 1024;
 constexpr std::size_t kMaxHttpHeaderBytes = 16 * 1024;
+constexpr std::size_t kMaxClients = 16;
+
+std::string to_lower(std::string_view value);
+
+bool origin_is_local(std::string_view origin) {
+    if (origin.empty()) {
+        return true;  // non-browser clients (CLI/tests) omit Origin
+    }
+    const std::size_t scheme_end = origin.find("://");
+    if (scheme_end == std::string_view::npos) {
+        return false;
+    }
+    const std::string_view scheme = origin.substr(0, scheme_end);
+    if (scheme != "http" && scheme != "https") {
+        return false;
+    }
+    const std::string_view rest = origin.substr(scheme_end + 3);
+    const std::size_t slash = rest.find('/');
+    const std::string_view authority = (slash == std::string_view::npos) ? rest : rest.substr(0, slash);
+    if (authority.empty()) {
+        return false;
+    }
+    std::string host;
+    if (authority.front() == '[') {
+        const std::size_t close = authority.find(']');
+        if (close == std::string_view::npos) {
+            return false;
+        }
+        host = to_lower(authority.substr(0, close + 1));
+        return host == "[::1]";
+    }
+    const std::size_t colon = authority.find(':');
+    host = to_lower(colon == std::string_view::npos ? authority : authority.substr(0, colon));
+    return host == "localhost" || host == "127.0.0.1" || host == "::1";
+}
 
 bool set_nonblocking(int fd) {
     const int flags = ::fcntl(fd, F_GETFL, 0);
@@ -62,8 +99,15 @@ std::string trim(std::string_view value) {
 
 }  // namespace
 
-WebSocketServer::WebSocketServer(std::uint16_t port, std::string web_root)
-    : request_port_(port), web_root_(std::move(web_root)) {}
+WebSocketServer::WebSocketServer(
+    std::uint16_t port,
+    std::string web_root,
+    std::string bind_host,
+    bool allow_any_origin)
+    : request_port_(port),
+      bind_host_(std::move(bind_host)),
+      web_root_(std::move(web_root)),
+      allow_any_origin_(allow_any_origin) {}
 
 WebSocketServer::~WebSocketServer() {
     stop();
@@ -92,8 +136,24 @@ bool WebSocketServer::start(std::string& error) {
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons(request_port_);
+    const std::string bind_host = bind_host_.empty() ? std::string("127.0.0.1") : bind_host_;
+    if (::inet_pton(AF_INET, bind_host.c_str(), &addr.sin_addr) != 1) {
+        addrinfo hints{};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_flags = AI_PASSIVE;
+        addrinfo* result = nullptr;
+        const std::string port = std::to_string(request_port_);
+        if (::getaddrinfo(bind_host.c_str(), port.c_str(), &hints, &result) != 0 || result == nullptr) {
+            error = "cannot resolve bind host: " + bind_host;
+            ::close(fd);
+            return false;
+        }
+        std::memcpy(&addr, result->ai_addr, sizeof(addr));
+        ::freeaddrinfo(result);
+    } else {
+        addr.sin_port = htons(request_port_);
+    }
     if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
         error = std::string("bind: ") + std::strerror(errno);
         ::close(fd);
@@ -158,6 +218,10 @@ void WebSocketServer::accept_clients() {
             }
             break;
         }
+        if (clients_.size() >= kMaxClients) {
+            ::close(fd);
+            continue;
+        }
         if (!set_nonblocking(fd)) {
             ::close(fd);
             continue;
@@ -185,6 +249,19 @@ std::string WebSocketServer::load_index_file() const {
     return buffer.str();
 }
 
+bool WebSocketServer::append_output(Client& client, std::string_view data) {
+    if (client.closing || client.close_after_write) {
+        return false;
+    }
+    const std::size_t pending = client.output.size() - client.output_offset;
+    if (data.size() > kMaxPendingOutputBytes || pending > kMaxPendingOutputBytes - data.size()) {
+        client.closing = true;
+        return false;
+    }
+    client.output.append(data.data(), data.size());
+    return true;
+}
+
 void WebSocketServer::queue_http_response(
     Client& client,
     std::string_view status,
@@ -199,9 +276,10 @@ void WebSocketServer::queue_http_response(
     oss << "Content-Length: " << body.size() << "\r\n";
     oss << "Cache-Control: no-store\r\n";
     oss << "Connection: " << (close_connection ? "close" : "keep-alive") << "\r\n\r\n";
-    client.output += oss.str();
-    client.output.append(body.data(), body.size());
-    client.close_after_write = close_connection;
+    oss << body;
+    if (append_output(client, oss.str())) {
+        client.close_after_write = close_connection;
+    }
 }
 
 void WebSocketServer::process_client_input(Client& client) {
@@ -265,25 +343,36 @@ void WebSocketServer::process_client_input(Client& client) {
             return;
         }
 
+        std::string path = target;
+        const std::size_t query = path.find('?');
+        if (query != std::string::npos) {
+            path.erase(query);
+        }
+
         const std::string upgrade = to_lower(header_value("upgrade"));
         const std::string ws_key = header_value("sec-websocket-key");
-        if (upgrade == "websocket" && !ws_key.empty()) {
+        if (upgrade == "websocket" || path == "/ws") {
+            if (path != "/ws" || ws_key.empty()) {
+                queue_http_response(client, "400 Bad Request", "text/plain", "invalid websocket endpoint", true);
+                return;
+            }
+            if (!allow_any_origin_ && !origin_is_local(header_value("origin"))) {
+                queue_http_response(client, "403 Forbidden", "text/plain", "origin not allowed", true);
+                return;
+            }
             const std::string accept = websocket_accept_key(ws_key);
             std::ostringstream oss;
             oss << "HTTP/1.1 101 Switching Protocols\r\n"
                 << "Upgrade: websocket\r\n"
                 << "Connection: Upgrade\r\n"
                 << "Sec-WebSocket-Accept: " << accept << "\r\n\r\n";
-            client.output += oss.str();
+            if (!append_output(client, oss.str())) {
+                return;
+            }
             client.handshake_done = true;
             client.parser.reset();
             client.input = leftover;
         } else {
-            std::string path = target;
-            const std::size_t query = path.find('?');
-            if (query != std::string::npos) {
-                path.erase(query);
-            }
             if (path == "/" || path == "/index.html") {
                 const std::string body = load_index_file();
                 if (body.empty()) {
@@ -312,15 +401,20 @@ void WebSocketServer::process_client_input(Client& client) {
                     on_message_(client.id, message.payload);
                 }
             } else if (message.opcode == WsOpcode::Ping) {
-                client.output += encode_websocket_frame(WsOpcode::Pong, message.payload);
+                if (!append_output(client, encode_websocket_frame(WsOpcode::Pong, message.payload))) {
+                    break;
+                }
             } else if (message.opcode == WsOpcode::Close) {
-                client.output += encode_websocket_frame(WsOpcode::Close, message.payload);
+                (void)append_output(client, encode_websocket_frame(WsOpcode::Close, message.payload));
                 client.close_after_write = true;
                 break;
             }
+            if (client.closing) {
+                break;
+            }
         }
-        if (client.parser.failed()) {
-            client.output += encode_websocket_frame(WsOpcode::Close, {});
+        if (client.parser.failed() && !client.closing) {
+            (void)append_output(client, encode_websocket_frame(WsOpcode::Close, {}));
             client.close_after_write = true;
         }
     }
@@ -389,12 +483,7 @@ void WebSocketServer::broadcast_text(std::string_view message) {
         if (!client.handshake_done || client.close_after_write || client.closing) {
             continue;
         }
-        const std::size_t pending = client.output.size() - client.output_offset;
-        if (pending + frame.size() > kMaxPendingOutputBytes) {
-            client.closing = true;
-            continue;
-        }
-        client.output += frame;
+        (void)append_output(client, frame);
     }
 }
 

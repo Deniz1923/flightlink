@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace flightlink::sim {
@@ -18,10 +19,19 @@ SensorNoiseConfig with_seed(SensorNoiseConfig config, std::uint64_t seed) {
 }
 
 TimestampNs duration_to_ns(double duration_s) noexcept {
-    if (!(duration_s > 0.0)) {
+    if (!std::isfinite(duration_s) || !(duration_s > 0.0)) {
         return 0;
     }
-    return static_cast<TimestampNs>(std::llround(duration_s * static_cast<double>(kNanosecondsPerSecond)));
+    const double clamped = std::min(duration_s, 1.0e6);
+    return static_cast<TimestampNs>(std::llround(clamped * static_cast<double>(kNanosecondsPerSecond)));
+}
+
+TimestampNs saturating_end(TimestampNs now_ns, TimestampNs duration_ns) noexcept {
+    const TimestampNs max = std::numeric_limits<TimestampNs>::max();
+    if (duration_ns > max - now_ns) {
+        return max;
+    }
+    return now_ns + duration_ns;
 }
 
 }  // namespace
@@ -50,7 +60,7 @@ void FlightSimulator::request_gps_deny(TimestampNs now_ns, double duration_s) {
     if (ns == 0) {
         return;
     }
-    gps_deny_until_ns_ = std::max(gps_deny_until_ns_, now_ns + ns);
+    gps_deny_until_ns_ = std::max(gps_deny_until_ns_, saturating_end(now_ns, ns));
 }
 
 void FlightSimulator::request_wind_gust(TimestampNs now_ns, const Vec3& wind_mps, double duration_s) {
@@ -59,7 +69,7 @@ void FlightSimulator::request_wind_gust(TimestampNs now_ns, const Vec3& wind_mps
         return;
     }
     wind_gust_mps_ = wind_mps;
-    wind_gust_until_ns_ = std::max(wind_gust_until_ns_, now_ns + ns);
+    wind_gust_until_ns_ = std::max(wind_gust_until_ns_, saturating_end(now_ns, ns));
 }
 
 void FlightSimulator::step(TimestampNs now_ns, double dt_s) {

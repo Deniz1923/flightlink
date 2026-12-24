@@ -1,6 +1,6 @@
 # flightlink Binary Telemetry Protocol (`v1`)
 
-All multi-byte integer and IEEE-754 floating-point fields are transmitted in **little-endian** byte order and serialized via `std::memcpy` / `std::bit_cast` + explicit byte shifts (never unaligned `reinterpret_cast` on raw wire buffers).
+All multi-byte integer and IEEE-754 floating-point fields are transmitted in **little-endian** byte order and serialized via explicit byte shifts (with `std::bit_cast` used only to map floating-point bit patterns to integers — never unaligned `reinterpret_cast` on raw wire buffers).
 
 ## 1. Frame Layout
 
@@ -74,4 +74,6 @@ SYNC_0 ('F') -> SYNC_1 ('L') -> HEADER (6 bytes) -> PAYLOAD (length bytes) -> CR
 
 ## 4. Fault injection notes
 
-`FaultInjector` is deterministic for a given seed and supports drop, bit-flip, duplicate, reorder (modelled as additional delay), base latency and latency jitter. The HIL scenario fault schedule (`fault.packet_loss_rate`, `fault.bitflip_rate`) is applied to encoded telemetry frames before decoding, allowing real CRC rejection/resynchronization to be counted in reports.
+`FaultInjector` is deterministic for a given seed and supports drop, bit-flip, duplicate, reorder (modelled as additional delay), base latency and latency jitter. The HIL scenario schema currently wires `fault.packet_loss_rate` and `fault.bitflip_rate`; they are applied to encoded telemetry wire bytes before decoding, allowing real CRC rejection/resynchronization to be counted in reports. Duplicate/reorder/latency/jitter knobs are exposed through the library API and covered by unit tests rather than scenario keys.
+
+`flightlink-uav`'s `FAULT_INJECT` handler also applies `PACKET_LOSS` / `BIT_FLIP` to encoded outbound wire frames (nav, sensor and heartbeat) before transmission, so bit-flipped packets fail CRC at the receiver just like in the HIL runner. ACK frames are not faulted.
