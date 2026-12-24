@@ -28,11 +28,14 @@ struct FailsafeInputs {
     TimestampNs last_gps_fix_ns = 0;
     Vec3 estimated_pos_m{};
     bool arm_command = false;
+    bool disarm_command = false;
     bool start_mission_command = false;
+    bool trigger_rtl_command = false;
     bool emergency_land_command = false;
 };
 
 [[nodiscard]] std::string_view to_string(FlightState state) noexcept;
+[[nodiscard]] bool flight_state_from_string(std::string_view name, FlightState& out) noexcept;
 
 /// Deterministic flight fail-safe state machine.
 class FailsafeFsm {
@@ -40,7 +43,9 @@ public:
     explicit FailsafeFsm(FailsafeConfig config = {});
 
     FlightState step(const FailsafeInputs& in) noexcept;
+    void reset() noexcept { state_ = FlightState::Idle; }
     [[nodiscard]] FlightState state() const noexcept { return state_; }
+    [[nodiscard]] const FailsafeConfig& config() const noexcept { return config_; }
     [[nodiscard]] bool is_inside_geofence(const Vec3& pos_m) const noexcept;
 
 private:

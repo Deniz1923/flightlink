@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cmath>
 
 namespace flightlink {
 
@@ -11,6 +12,30 @@ struct Vec3 {
     double y = 0.0;
     double z = 0.0;
 };
+
+[[nodiscard]] constexpr Vec3 operator+(const Vec3& a, const Vec3& b) noexcept {
+    return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+
+[[nodiscard]] constexpr Vec3 operator-(const Vec3& a, const Vec3& b) noexcept {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+
+[[nodiscard]] constexpr Vec3 operator*(const Vec3& v, double s) noexcept {
+    return {v.x * s, v.y * s, v.z * s};
+}
+
+[[nodiscard]] constexpr Vec3 operator*(double s, const Vec3& v) noexcept {
+    return v * s;
+}
+
+[[nodiscard]] constexpr Vec3 operator/(const Vec3& v, double s) noexcept {
+    return {v.x / s, v.y / s, v.z / s};
+}
+
+[[nodiscard]] inline double norm(const Vec3& v) noexcept {
+    return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+}
 
 struct NavTelemetry {
     TimestampNs timestamp_ns = 0;

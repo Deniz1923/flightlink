@@ -60,6 +60,15 @@ public:
     [[nodiscard]] std::uint64_t decoded_count() const noexcept { return decoded_count_; }
     [[nodiscard]] std::uint64_t bad_crc_count() const noexcept { return bad_crc_count_; }
     [[nodiscard]] std::uint64_t malformed_count() const noexcept { return malformed_count_; }
+    [[nodiscard]] std::size_t buffered_bytes() const noexcept {
+        if (state_ == State::Sync0) {
+            return 0;
+        }
+        if (state_ == State::Sync1) {
+            return 1;
+        }
+        return pos_;
+    }
 
 private:
     enum class State : std::uint8_t {

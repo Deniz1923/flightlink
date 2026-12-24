@@ -1,0 +1,12 @@
+title = "flightlink gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Protocol field names and RFC 6455 example keys used as test fixtures (not credentials)"
+regexes = [
+  '''dGhlIHNhbXBsZSBub25jZQ==''',
+  '''assert\.max_ekf_drift_gps_off_m''',
+  '''assert\.max_loop_p99_us''',
+]

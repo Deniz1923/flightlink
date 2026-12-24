@@ -14,6 +14,34 @@ std::string_view to_string(FlightState state) noexcept {
     return "UNKNOWN";
 }
 
+bool flight_state_from_string(std::string_view name, FlightState& out) noexcept {
+    if (name == "IDLE") {
+        out = FlightState::Idle;
+        return true;
+    }
+    if (name == "ARMED") {
+        out = FlightState::Armed;
+        return true;
+    }
+    if (name == "MISSION") {
+        out = FlightState::Mission;
+        return true;
+    }
+    if (name == "GPS_DEGRADED") {
+        out = FlightState::GpsDegraded;
+        return true;
+    }
+    if (name == "LINK_LOSS_RTL") {
+        out = FlightState::LinkLossRtl;
+        return true;
+    }
+    if (name == "EMERGENCY_LAND") {
+        out = FlightState::EmergencyLand;
+        return true;
+    }
+    return false;
+}
+
 FailsafeFsm::FailsafeFsm(FailsafeConfig config) : config_(config) {}
 
 bool FailsafeFsm::is_inside_geofence(const Vec3& pos_m) const noexcept {
@@ -35,7 +63,9 @@ FlightState FailsafeFsm::step(const FailsafeInputs& in) noexcept {
     }
 
     if (state_ == FlightState::Armed) {
-        if (in.start_mission_command) {
+        if (in.disarm_command) {
+            state_ = FlightState::Idle;
+        } else if (in.start_mission_command) {
             state_ = FlightState::Mission;
         }
         return state_;
@@ -45,14 +75,19 @@ FlightState FailsafeFsm::step(const FailsafeInputs& in) noexcept {
         return state_;
     }
 
-    // Active flight safety checks (Mission / GpsDegraded / LinkLossRtl)
+    // Active flight safety checks (Mission / GpsDegraded / LinkLossRtl).
     const bool link_lost = (in.now_ns >= in.last_gcs_heartbeat_ns) &&
                            ((in.now_ns - in.last_gcs_heartbeat_ns) > config_.link_timeout_ns);
     const bool gps_lost = (in.now_ns >= in.last_gps_fix_ns) &&
                           ((in.now_ns - in.last_gps_fix_ns) > config_.gps_timeout_ns);
     const bool geofence_breach = !is_inside_geofence(in.estimated_pos_m);
 
-    if (link_lost || geofence_breach) {
+    if (state_ == FlightState::LinkLossRtl) {
+        // RTL is latched until an explicit reset or emergency override.
+        return state_;
+    }
+
+    if (in.trigger_rtl_command || link_lost || geofence_breach) {
         state_ = FlightState::LinkLossRtl;
     } else if (gps_lost) {
         state_ = FlightState::GpsDegraded;

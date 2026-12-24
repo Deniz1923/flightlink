@@ -9,8 +9,9 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        preset: [debug-asan, debug-tsan, release]
+        preset: [debug-asan, debug-tsan, release, web]
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
@@ -21,3 +22,23 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Test
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
+
+  gcs-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools and GLFW/OpenGL headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake g++ git pkg-config libglfw3-dev libgl1-mesa-dev
+      - name: Configure with native GCS + web bridge
+        run: |
+          cmake -S . -B build/gcs -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DFLIGHTLINK_BUILD_TESTS=ON \
+            -DFLIGHTLINK_BUILD_GCS=ON \
+            -DFLIGHTLINK_BUILD_WEB=ON
+      - name: Build
+        run: cmake --build build/gcs -j 4
+      - name: Test
+        run: ctest --test-dir build/gcs --output-on-failure

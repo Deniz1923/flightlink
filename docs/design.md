@@ -1,6 +1,6 @@
 # flightlink — System Design Specification
 
-Date: 2026-12-09 · Status: **Approved**
+Date: 2026-12-09 · Status: **Approved / Implemented (2026-12-24)**
 
 ## 1. Intent & Why
 
@@ -62,3 +62,14 @@ The project must satisfy two simultaneous criteria:
    - Dear ImGui + ImPlot + GLFW HUD: 2D tactical trajectory map (truth vs GPS vs EKF), real-time error/jitter plots, live fault-injection controls.
 5. **Phase 5 — WebSocket Bridge & Vanilla Web GCS (`flightlink-web`, `web/index.html`):**
    - Minimal RFC 6455 C++20 WebSocket server bridging UDP binary telemetry to JSON/binary frames rendered by a single-file zero-dependency HTML5 Canvas HUD.
+
+## 6. Implementation Status (2026-12-24)
+
+All five phases are implemented and covered by automated tests.
+
+- **Phase 1:** `core` ring buffer/jitter stats; `link` CRC-16, frame encoder/streaming decoder, typed message codecs (`messages.hpp`), deterministic fault injector (drop, bit flip, duplicate, reorder, latency/jitter), and UDP / Linux PTY / in-memory transports. Frame decoder exposes buffered-byte count for truncated-tail handling.
+- **Phase 2:** 3D kinematic `UavModel` with acceleration limiting, wind disturbance and yaw tracking; deterministic `SensorSuite` with accel/gyro bias and GPS denial; `WaypointFollower`; full 9-state EKF with Jacobian `F`, process noise `Q`, 3-D GPS update, barometer update and Joseph-form covariance updates. `FlightSimulator` integrates them with EKF-driven 5 Hz GPS / 20 Hz baro updates and timed fault windows.
+- **Phase 3:** Latching fail-safe FSM with disarm / trigger-RTL / emergency overrides; CRC-protected `.flbb` writer + replay tolerant of truncated tails (`docs/blackbox.md`); `key=value` HIL scenario parser (including link blackout and wind-gust faults), deterministic HIL runner with assertions/report, and `flightlink-hil` CLI. Included scenarios: `gps_denied_rtl.cfg`, `link_loss_wind.cfg`.
+- **Phase 4:** Real-time 100 Hz `flightlink-uav` with locked-step ticking, SPSC frame ring buffers between the flight loop and UDP I/O thread, commands/fault injection/heartbeats, optional `--no-net` smoke mode. Optional native `flightlink-gcs` built with Dear ImGui + ImPlot + GLFW/OpenGL (FetchContent tags `v1.91.8` / `v0.16`, overridable via `FLIGHTLINK_IMGUI_DIR` / `FLIGHTLINK_IMPLOT_DIR`): tactical map with geofence, truth/EKF trajectories, error/altitude/telemetry-interval plots, commands and fault buttons.
+- **Phase 5:** Single-threaded HTTP + RFC 6455 WebSocket server (`flightlink_web` library) with SHA-1/Base64 handshake, masked client frame parser (fragmentation/ping/pong/close), multi-client broadcast and static `index.html` serving; `flightlink-web` bridges UDP telemetry to JSON and browser JSON commands to protocol frames while sending GCS heartbeats when clients are connected; `web/index.html` provides a canvas tactical HUD, live error chart, command and fault controls.
+- **Build/verification:** CMake presets `debug-asan`, `debug-tsan`, `release`, `web`, `full-gcs`; tests cover core, protocol, transports, simulator, EKF, FSM, blackbox, HIL scenarios, web server/protocol, UAV smoke and GCS `--help`. Release builds no longer compile out test checks (tests use `tests/check.hpp` instead of `assert`).

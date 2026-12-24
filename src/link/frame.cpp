@@ -2,24 +2,10 @@
 
 #include <algorithm>
 
+#include "flightlink/link/byte_io.hpp"
 #include "flightlink/link/crc16.hpp"
 
 namespace flightlink::link {
-
-namespace {
-
-inline std::uint16_t read_u16_le(std::byte lo, std::byte hi) noexcept {
-    return static_cast<std::uint16_t>(
-        static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(lo)) |
-        (static_cast<std::uint16_t>(std::to_integer<std::uint8_t>(hi)) << 8U));
-}
-
-inline void write_u16_le(std::span<std::byte> out, std::size_t offset, std::uint16_t v) noexcept {
-    out[offset] = static_cast<std::byte>(v & 0xFFU);
-    out[offset + 1] = static_cast<std::byte>((v >> 8U) & 0xFFU);
-}
-
-}  // namespace
 
 std::optional<std::size_t> encode_frame(
     const Frame& frame,
@@ -32,10 +18,11 @@ std::optional<std::size_t> encode_frame(
         return std::nullopt;
     }
 
+    // Magic bytes are followed by version..payload; CRC covers bytes [2, 8+N-1].
     out_buffer[0] = kMagic0;
     out_buffer[1] = kMagic1;
-    out_buffer[2] = static_cast<std::byte>(kProtocolVersion);
-    out_buffer[3] = static_cast<std::byte>(frame.msg_id);
+    write_u8(out_buffer, 2, kProtocolVersion);
+    write_u8(out_buffer, 3, static_cast<std::uint8_t>(frame.msg_id));
     write_u16_le(out_buffer, 4, frame.seq);
     write_u16_le(out_buffer, 6, frame.length);
 
@@ -80,7 +67,7 @@ std::optional<Frame> FrameDecoder::push_byte(std::byte b) noexcept {
             buf_[pos_++] = b;
             if (pos_ == kHeaderBytes) {
                 const auto version = std::to_integer<std::uint8_t>(buf_[2]);
-                expected_len_ = read_u16_le(buf_[6], buf_[7]);
+                expected_len_ = read_u16_le(std::span<const std::byte>(buf_.data(), kHeaderBytes), 6);
                 if (version != kProtocolVersion || expected_len_ > kMaxPayloadBytes) {
                     ++malformed_count_;
                     reset();
@@ -119,7 +106,7 @@ std::optional<Frame> FrameDecoder::push_byte(std::byte b) noexcept {
 
             Frame out{};
             out.msg_id = static_cast<MsgId>(std::to_integer<std::uint8_t>(buf_[3]));
-            out.seq = read_u16_le(buf_[4], buf_[5]);
+            out.seq = read_u16_le(std::span<const std::byte>(buf_.data(), kHeaderBytes), 4);
             out.length = expected_len_;
             std::copy_n(buf_.begin() + static_cast<std::ptrdiff_t>(kHeaderBytes), expected_len_, out.payload.begin());
 

@@ -6,95 +6,638 @@
   <title>flightlink — Tactical Web GCS</title>
   <style>
     :root {
-      --bg: #0b0f14;
-      --panel: #131922;
-      --border: #253041;
+      --bg: #080c11;
+      --panel: #0e151d;
+      --panel-2: #121c27;
+      --border: #223041;
+      --grid: #15212d;
       --text: #e6edf3;
-      --muted: #8b949e;
+      --muted: #7d8b9c;
       --ok: #3fb950;
       --warn: #d29922;
       --err: #f85149;
       --accent: #58a6ff;
+      --truth: #58a6ff;
+      --ekf: #ffa657;
+      --violet: #bc8cff;
     }
     * { box-sizing: border-box; }
+    html, body { height: 100%; }
     body {
       margin: 0;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       background: var(--bg);
       color: var(--text);
-      display: grid;
-      grid-template-columns: 1fr 320px;
-      height: 100vh;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      font-size: 12px;
+      overflow: hidden;
     }
-    main { position: relative; border-right: 1px solid var(--border); }
-    canvas { width: 100%; height: 100%; display: block; }
+    .app {
+      display: grid;
+      grid-template-columns: 1fr 380px;
+      height: 100vh;
+      width: 100vw;
+    }
+    .map-panel {
+      position: relative;
+      min-width: 0;
+      border-right: 1px solid var(--border);
+      background:
+        radial-gradient(circle at 50% 50%, rgba(88, 166, 255, 0.04), transparent 65%),
+        var(--bg);
+    }
+    #map { width: 100%; height: 100%; display: block; }
+    .map-top {
+      position: absolute;
+      top: 14px; left: 16px; right: 16px;
+      display: flex; align-items: center; gap: 10px;
+      pointer-events: none;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex; align-items: baseline; gap: 8px;
+      background: rgba(8, 12, 17, 0.78);
+      border: 1px solid var(--border);
+      padding: 8px 12px;
+      border-radius: 4px;
+      backdrop-filter: blur(6px);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 14px;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+    .brand span { color: var(--muted); font-size: 10px; letter-spacing: 0.12em; }
+    .pill {
+      padding: 7px 10px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: rgba(8, 12, 17, 0.78);
+      color: var(--muted);
+      font-size: 11px;
+      letter-spacing: 0.06em;
+      backdrop-filter: blur(6px);
+    }
+    .pill strong { color: var(--text); font-weight: 600; }
+    .pill.ok { border-color: rgba(63, 185, 80, 0.5); color: var(--ok); }
+    .pill.warn { border-color: rgba(210, 153, 34, 0.55); color: var(--warn); }
+    .pill.err { border-color: rgba(248, 81, 73, 0.55); color: var(--err); }
+    .legend {
+      position: absolute; left: 16px; bottom: 16px;
+      display: flex; flex-direction: column; gap: 6px;
+      padding: 10px 12px;
+      background: rgba(8, 12, 17, 0.78);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--muted);
+      font-size: 11px;
+      pointer-events: none;
+      backdrop-filter: blur(6px);
+    }
+    .legend-row { display: flex; align-items: center; gap: 8px; }
+    .swatch { width: 18px; height: 2px; display: inline-block; }
+    .swatch.truth { background: var(--truth); }
+    .swatch.ekf { background: var(--ekf); }
+    .swatch.fence { background: repeating-linear-gradient(90deg, var(--err) 0 3px, transparent 3px 6px); }
+    .map-corner {
+      position: absolute; right: 16px; bottom: 16px;
+      color: var(--muted); font-size: 10px;
+      background: rgba(8, 12, 17, 0.78);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 7px 10px;
+      pointer-events: none;
+    }
     aside {
       background: var(--panel);
-      padding: 16px;
+      padding: 12px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
       overflow-y: auto;
+      min-height: 0;
     }
-    h1 { font-size: 14px; margin: 0; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
-    .card { border: 1px solid var(--border); padding: 10px; border-radius: 4px; }
-    .row { display: flex; justify-content: space-between; font-size: 12px; margin: 4px 0; }
-    .muted { color: var(--muted); }
+    .card {
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      border-radius: 4px;
+      padding: 11px 12px;
+    }
+    .card h2 {
+      margin: 0 0 9px 0;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .row {
+      display: flex; justify-content: space-between; align-items: baseline;
+      gap: 12px; margin: 5px 0;
+      font-size: 11.5px;
+    }
+    .row .label { color: var(--muted); }
+    .row .val { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
+    .val.big { font-size: 17px; font-weight: 600; color: var(--accent); }
+    .state-badge {
+      display: inline-block; padding: 2px 7px; border-radius: 3px;
+      border: 1px solid var(--border); font-weight: 600; letter-spacing: 0.05em;
+    }
+    .state-IDLE { color: var(--muted); }
+    .state-ARMED { color: var(--accent); border-color: rgba(88,166,255,.5); }
+    .state-MISSION { color: var(--ok); border-color: rgba(63,185,80,.5); }
+    .state-GPS_DEGRADED { color: var(--warn); border-color: rgba(210,153,34,.55); }
+    .state-LINK_LOSS_RTL, .state-EMERGENCY_LAND { color: var(--err); border-color: rgba(248,81,73,.55); }
+    .btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
     button {
-      background: #1c2633;
+      background: #17222f;
       color: var(--text);
       border: 1px solid var(--border);
-      padding: 8px;
+      border-radius: 3px;
+      padding: 8px 9px;
       cursor: pointer;
       font: inherit;
-      font-size: 12px;
-      width: 100%;
-      margin-top: 6px;
+      font-size: 11px;
+      letter-spacing: 0.04em;
+      transition: border-color 120ms, background 120ms;
     }
-    button:hover { border-color: var(--accent); }
+    button:hover:not(:disabled) { border-color: var(--accent); background: #1e2d3d; }
+    button:active:not(:disabled) { transform: translateY(1px); }
+    button:disabled { opacity: 0.38; cursor: not-allowed; }
+    button.wide { grid-column: 1 / -1; }
+    button.danger { color: #ffb4ae; border-color: rgba(248,81,73,.45); }
+    button.danger:hover:not(:disabled) { border-color: var(--err); background: rgba(248,81,73,.12); }
+    button.primary { color: #c8e1ff; border-color: rgba(88,166,255,.45); }
+    button.primary:hover:not(:disabled) { border-color: var(--accent); background: rgba(88,166,255,.12); }
+    #errorChart { width: 100%; height: 96px; display: block; margin-top: 2px; }
+    .muted { color: var(--muted); }
+    .hint { color: var(--muted); font-size: 10px; line-height: 1.45; margin-top: 7px; }
+    .toast {
+      position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%);
+      background: rgba(8, 12, 17, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 4px; padding: 8px 14px; color: var(--text);
+      opacity: 0; transition: opacity 180ms; pointer-events: none;
+      font-size: 11px; z-index: 10;
+    }
+    .toast.show { opacity: 1; }
+    @media (max-width: 900px) {
+      body { overflow: auto; }
+      .app { grid-template-columns: 1fr; height: auto; min-height: 100vh; }
+      .map-panel { height: 58vh; border-right: none; border-bottom: 1px solid var(--border); }
+      aside { overflow: visible; }
+    }
   </style>
 </head>
 <body>
-  <main>
-    <canvas id="map"></canvas>
-  </main>
-  <aside>
-    <h1>flightlink // Web GCS</h1>
-    <div class="card">
-      <div class="row"><span class="muted">WS LINK</span><span id="ws-status">DISCONNECTED</span></div>
-      <div class="row"><span class="muted">FSM STATE</span><span id="fsm-state">IDLE</span></div>
-      <div class="row"><span class="muted">EKF RMSE</span><span id="ekf-rmse">-- m</span></div>
-      <div class="row"><span class="muted">PKT LOSS</span><span id="pkt-loss">0.0%</span></div>
-    </div>
-    <div class="card">
-      <div class="muted" style="font-size: 11px;">FAULT INJECTION (PHASE 5)</div>
-      <button disabled>Toggle GPS Dropout</button>
-      <button disabled>Inject 15% Packet Loss</button>
-      <button disabled>Trigger Link-Loss RTL</button>
-    </div>
-  </aside>
+  <div class="app">
+    <main class="map-panel">
+      <canvas id="map"></canvas>
+      <div class="map-top">
+        <div class="brand"><h1>flightlink</h1><span>// WEB GCS</span></div>
+        <div class="pill" id="ws-pill">WS <strong id="ws-status">OFFLINE</strong></div>
+        <div class="pill" id="fsm-pill">FSM <strong id="fsm-state">--</strong></div>
+        <div class="pill" id="gps-pill">GPS <strong id="gps-state">--</strong></div>
+        <div class="pill" id="age-pill">LINK <strong id="link-age">--</strong></div>
+      </div>
+      <div class="legend">
+        <div class="legend-row"><span class="swatch truth"></span>Ground truth</div>
+        <div class="legend-row"><span class="swatch ekf"></span>9-state EKF estimate</div>
+        <div class="legend-row"><span class="swatch fence"></span>Geofence 250 m</div>
+      </div>
+      <div class="map-corner" id="scale-label">scale 50 m</div>
+      <div class="toast" id="toast"></div>
+    </main>
+
+    <aside>
+      <section class="card">
+        <h2>Telemetry</h2>
+        <div class="row"><span class="label">EKF ERROR</span><span class="val big" id="ekf-error">--</span></div>
+        <div class="row"><span class="label">TRUTH POS</span><span class="val" id="truth-pos">--</span></div>
+        <div class="row"><span class="label">EKF POS</span><span class="val" id="ekf-pos">--</span></div>
+        <div class="row"><span class="label">SPEED</span><span class="val" id="speed">--</span></div>
+        <div class="row"><span class="label">ALTITUDE</span><span class="val" id="altitude">--</span></div>
+        <div class="row"><span class="label">YAW</span><span class="val" id="yaw">--</span></div>
+        <div class="row"><span class="label">BARO</span><span class="val" id="baro">--</span></div>
+      </section>
+
+      <section class="card">
+        <h2>Commands</h2>
+        <div class="btn-grid">
+          <button class="primary" data-command="ARM" disabled>ARM</button>
+          <button data-command="DISARM" disabled>DISARM</button>
+          <button class="primary wide" data-command="START_MISSION" disabled>START MISSION</button>
+          <button data-command="TRIGGER_RTL" disabled>TRIGGER RTL</button>
+          <button class="danger" data-command="EMERGENCY_LAND" disabled>EMERGENCY LAND</button>
+        </div>
+        <div class="hint">The bridge sends a 5 Hz GCS heartbeat while this page is connected. Closing the page triggers link-loss RTL after 1.5 s.</div>
+      </section>
+
+      <section class="card">
+        <h2>Fault Injection</h2>
+        <div class="btn-grid">
+          <button data-fault="GPS_DENY" data-magnitude="1.0" data-duration="8000" disabled>GPS DENY 8s</button>
+          <button data-fault="WIND_GUST" data-magnitude="8.0" data-duration="5000" disabled>WIND 8 m/s</button>
+          <button data-fault="PACKET_LOSS" data-magnitude="0.15" data-duration="10000" disabled>PKT LOSS 15%</button>
+          <button data-fault="BIT_FLIP" data-magnitude="0.001" data-duration="10000" disabled>BIT FLIP 0.1%</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>EKF Position Error (m)</h2>
+        <canvas id="errorChart"></canvas>
+      </section>
+
+      <section class="card">
+        <h2>Bridge / Link</h2>
+        <div class="row"><span class="label">RX FRAMES</span><span class="val" id="rx-frames">0</span></div>
+        <div class="row"><span class="label">BAD CRC</span><span class="val" id="bad-crc">0</span></div>
+        <div class="row"><span class="label">MALFORMED</span><span class="val" id="malformed">0</span></div>
+        <div class="row"><span class="label">WS CLIENTS</span><span class="val" id="ws-clients">0</span></div>
+        <div class="row"><span class="label">LAST ACK</span><span class="val" id="last-ack">--</span></div>
+      </section>
+    </aside>
+  </div>
+
   <script>
-    const canvas = document.getElementById("map");
-    const ctx = canvas.getContext("2d");
-    function drawGrid() {
-      canvas.width = canvas.clientWidth;
-      canvas.height = canvas.clientHeight;
-      ctx.fillStyle = "#0b0f14";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.strokeStyle = "#18212d";
-      ctx.lineWidth = 1;
-      for (let x = 0; x < canvas.width; x += 40) {
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+    (() => {
+      "use strict";
+
+      const EXTENT_M = 260;
+      const MAX_POINTS = 1800;
+      const $ = (id) => document.getElementById(id);
+
+      const mapCanvas = $("map");
+      const mapCtx = mapCanvas.getContext("2d");
+      const errorCanvas = $("errorChart");
+      const errorCtx = errorCanvas.getContext("2d");
+
+      const state = {
+        ws: null,
+        connected: false,
+        nav: null,
+        sensor: null,
+        link: null,
+        lastAck: null,
+        truthPath: [],
+        ekfPath: [],
+        errorHist: [],
+        lastNavAt: 0,
+        reconnectDelay: 800,
+        toastTimer: null,
+      };
+
+      function wsUrl() {
+        if (location.protocol === "http:" || location.protocol === "https:") {
+          return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+        }
+        return "ws://localhost:8081/ws";
       }
-      for (let y = 0; y < canvas.height; y += 40) {
-        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+
+      function setConnected(connected) {
+        state.connected = connected;
+        $("ws-status").textContent = connected ? "ONLINE" : "OFFLINE";
+        $("ws-pill").className = connected ? "pill ok" : "pill err";
+        document.querySelectorAll("button[data-command], button[data-fault]").forEach((btn) => {
+          btn.disabled = !connected;
+        });
+        if (!connected) {
+          $("fsm-state").textContent = "--";
+          $("fsm-pill").className = "pill";
+        }
       }
-      ctx.fillStyle = "#8b949e";
-      ctx.font = "12px monospace";
-      ctx.fillText("Waiting for flightlink-web bridge (ws://localhost:8081)...", 20, 28);
-    }
-    window.addEventListener("resize", drawGrid);
-    drawGrid();
+
+      function showToast(text) {
+        const toast = $("toast");
+        toast.textContent = text;
+        toast.classList.add("show");
+        clearTimeout(state.toastTimer);
+        state.toastTimer = setTimeout(() => toast.classList.remove("show"), 1800);
+      }
+
+      function connect() {
+        setConnected(false);
+        let socket;
+        try {
+          socket = new WebSocket(wsUrl());
+        } catch (err) {
+          scheduleReconnect();
+          return;
+        }
+        state.ws = socket;
+        socket.onopen = () => {
+          state.reconnectDelay = 800;
+          setConnected(true);
+          showToast("Connected to flightlink bridge");
+        };
+        socket.onclose = () => {
+          if (state.ws === socket) {
+            setConnected(false);
+            scheduleReconnect();
+          }
+        };
+        socket.onerror = () => {
+          try { socket.close(); } catch (_) {}
+        };
+        socket.onmessage = (event) => {
+          try {
+            handleMessage(JSON.parse(event.data));
+          } catch (_) {}
+        };
+      }
+
+      function scheduleReconnect() {
+        const delay = state.reconnectDelay;
+        state.reconnectDelay = Math.min(4000, Math.round(state.reconnectDelay * 1.5));
+        setTimeout(connect, delay);
+      }
+
+      function handleMessage(msg) {
+        if (!msg || typeof msg.type !== "string") return;
+        if (msg.type === "nav") {
+          state.nav = msg;
+          state.lastNavAt = performance.now();
+          const t = msg.truth || [0, 0, 0];
+          const e = msg.ekf || [0, 0, 0];
+          state.truthPath.push([t[0], t[1]]);
+          state.ekfPath.push([e[0], e[1]]);
+          if (state.truthPath.length > MAX_POINTS) state.truthPath.shift();
+          if (state.ekfPath.length > MAX_POINTS) state.ekfPath.shift();
+          const err = Math.hypot(e[0] - t[0], e[1] - t[1], e[2] - t[2]);
+          state.errorHist.push(err);
+          if (state.errorHist.length > 600) state.errorHist.shift();
+        } else if (msg.type === "sensor") {
+          state.sensor = msg;
+        } else if (msg.type === "link") {
+          state.link = msg;
+        } else if (msg.type === "ack") {
+          state.lastAck = msg;
+          showToast(`ACK seq ${msg.ack_seq} / result ${msg.result}`);
+        }
+      }
+
+      function sendCommand(cmd) {
+        if (!state.connected || !state.ws) return;
+        state.ws.send(JSON.stringify({ type: "command", cmd, param0: 0, param1: 0 }));
+      }
+
+      function sendFault(fault, magnitude, duration) {
+        if (!state.connected || !state.ws) return;
+        const numeric = Number(magnitude);
+        const dur = Number(duration);
+        if (Number.isNaN(numeric)) {
+          state.ws.send(JSON.stringify({ type: "fault", fault, duration_ms: dur || 0 }));
+        } else {
+          state.ws.send(JSON.stringify({ type: "fault", fault, magnitude: numeric, duration_ms: dur || 0 }));
+        }
+      }
+
+      document.querySelectorAll("button[data-command]").forEach((btn) => {
+        btn.addEventListener("click", () => sendCommand(btn.dataset.command));
+      });
+      document.querySelectorAll("button[data-fault]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          sendFault(btn.dataset.fault, btn.dataset.magnitude, btn.dataset.duration);
+        });
+      });
+
+      function resizeCanvas(canvas, ctx) {
+        const dpr = window.devicePixelRatio || 1;
+        const rect = canvas.getBoundingClientRect();
+        const width = Math.max(1, Math.round(rect.width * dpr));
+        const height = Math.max(1, Math.round(rect.height * dpr));
+        if (canvas.width !== width || canvas.height !== height) {
+          canvas.width = width;
+          canvas.height = height;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return { width: rect.width, height: rect.height };
+      }
+
+      function updateDom() {
+        if (state.nav) {
+          const { truth, ekf, vel, yaw, fsm, gps } = state.nav;
+          const err = Math.hypot(ekf[0] - truth[0], ekf[1] - truth[1], ekf[2] - truth[2]);
+          $("ekf-error").textContent = `${err.toFixed(3)} m`;
+          $("truth-pos").textContent = `${truth[0].toFixed(2)}, ${truth[1].toFixed(2)}, ${truth[2].toFixed(2)}`;
+          $("ekf-pos").textContent = `${ekf[0].toFixed(2)}, ${ekf[1].toFixed(2)}, ${ekf[2].toFixed(2)}`;
+          const speed = Math.hypot(vel[0], vel[1], vel[2]);
+          $("speed").textContent = `${speed.toFixed(2)} m/s`;
+          $("altitude").textContent = `${truth[2].toFixed(2)} m`;
+          $("yaw").textContent = `${(yaw * 180 / Math.PI).toFixed(1)}°`;
+          $("fsm-state").textContent = fsm;
+          $("fsm-pill").className = "pill state-" + fsm;
+          $("gps-state").textContent = gps ? "FIX" : "DENIED";
+          $("gps-pill").className = gps ? "pill ok" : "pill err";
+        }
+        if (state.sensor) {
+          $("baro").textContent = `${Number(state.sensor.baro).toFixed(2)} m`;
+          if (!$("gps-state").textContent || $("gps-state").textContent === "--") {
+            $("gps-state").textContent = state.sensor.gps_fix ? "FIX" : "DENIED";
+          }
+        }
+        if (state.lastNavAt > 0) {
+          const ageMs = performance.now() - state.lastNavAt;
+          const live = ageMs < 1000;
+          $("link-age").textContent = live ? `${(ageMs / 1000).toFixed(1)}s` : "STALE";
+          $("age-pill").className = live ? "pill ok" : "pill warn";
+        } else {
+          $("link-age").textContent = "--";
+        }
+        if (state.link) {
+          $("rx-frames").textContent = String(state.link.rx_frames ?? 0);
+          $("bad-crc").textContent = String(state.link.bad_crc ?? 0);
+          $("malformed").textContent = String(state.link.malformed ?? 0);
+          $("ws-clients").textContent = String(state.link.clients ?? 0);
+        }
+        if (state.lastAck) {
+          $("last-ack").textContent = `seq ${state.lastAck.ack_seq} / ${state.lastAck.result}`;
+        }
+      }
+
+      function drawMap() {
+        const { width, height } = resizeCanvas(mapCanvas, mapCtx);
+        const ctx = mapCtx;
+        ctx.clearRect(0, 0, width, height);
+        const cx = width * 0.5;
+        const cy = height * 0.5;
+        const scale = Math.min(width, height) / (2 * EXTENT_M);
+        const toX = (x) => cx + x * scale;
+        const toY = (y) => cy - y * scale;
+
+        // Grid
+        ctx.strokeStyle = "#15212d";
+        ctx.lineWidth = 1;
+        ctx.fillStyle = "#5b6b7c";
+        ctx.font = "10px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (let m = -250; m <= 250; m += 50) {
+          const gx = toX(m);
+          const gy = toY(m);
+          ctx.beginPath();
+          ctx.moveTo(gx, 0);
+          ctx.lineTo(gx, height);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(0, gy);
+          ctx.lineTo(width, gy);
+          ctx.stroke();
+          if (m !== 0) {
+            ctx.fillText(String(m), gx, Math.min(height - 10, Math.max(12, cy + 12)));
+            ctx.fillText(String(m), Math.min(width - 22, Math.max(20, cx + 24)), gy);
+          }
+        }
+
+        // Geofence 250 m
+        ctx.save();
+        ctx.strokeStyle = "rgba(248, 81, 73, 0.75)";
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 250 * scale, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        // Origin
+        ctx.strokeStyle = "#3a4c61";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx - 7, cy);
+        ctx.lineTo(cx + 7, cy);
+        ctx.moveTo(cx, cy - 7);
+        ctx.lineTo(cx, cy + 7);
+        ctx.stroke();
+
+        // Truth trajectory
+        if (state.truthPath.length > 1) {
+          ctx.strokeStyle = "#58a6ff";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          state.truthPath.forEach(([x, y], idx) => {
+            if (idx === 0) ctx.moveTo(toX(x), toY(y));
+            else ctx.lineTo(toX(x), toY(y));
+          });
+          ctx.stroke();
+        }
+        // EKF trajectory
+        if (state.ekfPath.length > 1) {
+          ctx.strokeStyle = "#ffa657";
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          state.ekfPath.forEach(([x, y], idx) => {
+            if (idx === 0) ctx.moveTo(toX(x), toY(y));
+            else ctx.lineTo(toX(x), toY(y));
+          });
+          ctx.stroke();
+        }
+
+        if (state.nav) {
+          const t = state.nav.truth;
+          const e = state.nav.ekf;
+          // EKF marker
+          ctx.strokeStyle = "#ffa657";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(toX(e[0]), toY(e[1]), 5, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Truth UAV triangle with yaw rotation
+          const tx = toX(t[0]);
+          const ty = toY(t[1]);
+          const yawScreen = -state.nav.yaw;
+          ctx.save();
+          ctx.translate(tx, ty);
+          ctx.rotate(yawScreen);
+          ctx.fillStyle = "#58a6ff";
+          ctx.strokeStyle = "#c8e1ff";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(11, 0);
+          ctx.lineTo(-7, -6);
+          ctx.lineTo(-3, 0);
+          ctx.lineTo(-7, 6);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+
+          // Error vector
+          ctx.strokeStyle = "rgba(255, 166, 87, 0.55)";
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(tx, ty);
+          ctx.lineTo(toX(e[0]), toY(e[1]));
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else {
+          ctx.fillStyle = "#7d8b9c";
+          ctx.font = "13px ui-monospace, monospace";
+          ctx.textAlign = "center";
+          ctx.fillText("Waiting for telemetry...", cx, cy - 20);
+        }
+      }
+
+      function drawErrorChart() {
+        const { width, height } = resizeCanvas(errorCanvas, errorCtx);
+        const ctx = errorCtx;
+        ctx.clearRect(0, 0, width, height);
+        const hist = state.errorHist;
+        ctx.strokeStyle = "#1b2a3a";
+        ctx.lineWidth = 1;
+        for (let i = 0; i <= 4; i++) {
+          const y = (height - 8) * i / 4 + 4;
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(width, y);
+          ctx.stroke();
+        }
+        if (hist.length < 2) {
+          ctx.fillStyle = "#5b6b7c";
+          ctx.font = "10px ui-monospace, monospace";
+          ctx.textAlign = "center";
+          ctx.fillText("no data", width / 2, height / 2);
+          return;
+        }
+        let maxVal = 0.2;
+        for (const v of hist) if (v > maxVal) maxVal = v;
+        maxVal = Math.ceil(maxVal * 10) / 10;
+        ctx.strokeStyle = "#ffa657";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        hist.forEach((v, i) => {
+          const x = (i / (hist.length - 1)) * (width - 4) + 2;
+          const y = height - 4 - (v / maxVal) * (height - 14);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.fillStyle = "#7d8b9c";
+        ctx.font = "9px ui-monospace, monospace";
+        ctx.textAlign = "right";
+        ctx.fillText(`${maxVal.toFixed(1)} m`, width - 4, 11);
+      }
+
+      let lastDomUpdate = 0;
+      function frame(now) {
+        if (now - lastDomUpdate > 100) {
+          updateDom();
+          lastDomUpdate = now;
+        }
+        drawMap();
+        drawErrorChart();
+        requestAnimationFrame(frame);
+      }
+
+      window.addEventListener("resize", () => {
+        drawMap();
+        drawErrorChart();
+      });
+
+      connect();
+      requestAnimationFrame(frame);
+    })();
   </script>
 </body>
 </html>

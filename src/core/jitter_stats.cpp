@@ -1,6 +1,8 @@
 #include "flightlink/core/jitter_stats.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 
 namespace flightlink::core {
 
@@ -20,8 +22,17 @@ LatencySummary JitterStats::summarize() const {
     std::sort(sorted.begin(), sorted.end());
 
     auto percentile = [&](double p) -> std::uint64_t {
-        const double idx = p * static_cast<double>(sorted.size() - 1);
-        return sorted[static_cast<std::size_t>(idx)];
+        const double raw_index = p * static_cast<double>(sorted.size() - 1U);
+        const std::size_t low = static_cast<std::size_t>(std::floor(raw_index));
+        const std::size_t high = static_cast<std::size_t>(std::ceil(raw_index));
+        if (low == high) {
+            return sorted[low];
+        }
+        const double fraction = raw_index - static_cast<double>(low);
+        const double interpolated =
+            static_cast<double>(sorted[low]) +
+            (static_cast<double>(sorted[high]) - static_cast<double>(sorted[low])) * fraction;
+        return static_cast<std::uint64_t>(std::llround(interpolated));
     };
 
     return LatencySummary{
